@@ -3,7 +3,7 @@ local lp, pg = P.LocalPlayer, P.LocalPlayer:WaitForChild("PlayerGui")
 if pg:FindFirstChild("KizeVHubGUI") then pg.KizeVHubGUI:Destroy() end
 if pg:FindFirstChild("MiniESP") then pg.MiniESP:Destroy() end
 
-local spd, cfOn, bright, infStam, noFog, infAmmo, espMob, espLoot, espPlr, espLift, drag = 28, true, false, true, false, false, false, false, false, false, false
+local spd, cfOn, bright, infStam, noFog, infAmmo, espMob, espLoot, espPlr, espEscape, drag = 28, true, false, true, false, false, false, false, false, false, false
 local orig = {L.Brightness, L.ClockTime, L.FogEnd, L.FogStart, L.GlobalShadows, L.Ambient, L.OutdoorAmbient}
 local espFolder = Instance.new("Folder", pg); espFolder.Name = "MiniESP"
 
@@ -36,7 +36,7 @@ end
 
 local mobKeys = {"siren", "cartoon", "dog", "long", "horse"}
 local lootKeys = {"gas", "fuel", "battery", "tire", "wheel", "hubcap", "tool", "box", "lantern", "lamp"}
-local liftKeys = {"lift", "elevator", "bunker"}
+local escapeKeys = {"escape", "exit", "rescue", "evac"}
 local ignoreKeys = {"generator", "door", "north", "south", "east", "west"}
 local mutKeys = {"gold", "blood", "ruby", "diamond", "emerald", "corrupt", "void", "shiny", "toxic", "crystal"}
 
@@ -59,9 +59,9 @@ end
 local function classify(inst)
 	if blocked(inst) then return nil end
 	local n = inst.Name:lower()
-	if espLift and (inst:IsA("Model") or inst:IsA("BasePart")) then
-		for _, k in ipairs(liftKeys) do
-			if n:find(k, 1, true) then return "lift" end
+	if espEscape and (inst:IsA("Model") or inst:IsA("BasePart")) then
+		for _, k in ipairs(escapeKeys) do
+			if n:find(k, 1, true) then return "escape" end
 		end
 	end
 	if not (inst:IsA("Model") or inst:IsA("Tool")) then return nil end
@@ -142,7 +142,7 @@ end)
 
 local function scanESP()
 	clearESP()
-	if not (espMob or espLoot or espLift) then return end
+	if not (espMob or espLoot or espEscape) then return end
 	local cnt = 0
 	for _, desc in ipairs(W:GetDescendants()) do
 		if cnt >= 55 then break end
@@ -151,18 +151,18 @@ local function scanESP()
 		if p and p:IsA("BasePart") and not tracked[p] then
 			cnt += 1
 			local col = kind == "mob" and Color3.fromRGB(255,60,60)
-				or (kind == "lift" and Color3.fromRGB(85,175,255)
+				or (kind == "escape" and Color3.fromRGB(50,235,145)
 				or (mut == "GOLD" and Color3.fromRGB(255,235,90) or (mut == "BLOOD" and Color3.fromRGB(220,20,60) or (mut and Color3.fromRGB(0,255,220) or Color3.fromRGB(255,215,45)))))
 			local hl = Instance.new("Highlight", espFolder); hl.Adornee, hl.FillColor, hl.OutlineColor, hl.FillTransparency = desc, col, col, 0.65
 			local bb = Instance.new("BillboardGui", espFolder); bb.Adornee, bb.Size, bb.AlwaysOnTop, bb.StudsOffset = p, UDim2.fromOffset(165,26), true, Vector3.new(0,2.2,0)
 			local tl = Instance.new("TextLabel", bb); tl.Size, tl.BackgroundTransparency, tl.TextColor3, tl.TextStrokeTransparency, tl.Font, tl.TextSize = UDim2.fromScale(1,1), 1, col, 0, Enum.Font.GothamBold, 11
-			local pre = kind == "mob" and "[MONSTER] " or (kind == "lift" and "[LIFT/BUNKER] " or (mut and ("["..mut.."] ") or "[LOOT] "))
+			local pre = kind == "mob" and "[MONSTER] " or (kind == "escape" and "[ESCAPE] " or (mut and ("["..mut.."] ") or "[LOOT] "))
 			tracked[p] = {bb = bb, hl = hl, tl = tl, name = desc.Name, model = desc, kind = kind, pre = pre}
 		end
 	end
 end
 
-local function tpNearestLiftOrBunker()
+local function tpNearestEscape()
 	local char = lp.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	if not hrp then return false, "Karakter belum siap" end
@@ -171,7 +171,7 @@ local function tpNearestLiftOrBunker()
 	for _, desc in ipairs(W:GetDescendants()) do
 		local n = desc.Name:lower()
 		local isTarget = false
-		for _, k in ipairs(liftKeys) do
+		for _, k in ipairs(escapeKeys) do
 			if n:find(k, 1, true) then isTarget = true; break end
 		end
 		if isTarget and (desc:IsA("BasePart") or desc:IsA("Model")) and not blocked(desc) then
@@ -185,10 +185,10 @@ local function tpNearestLiftOrBunker()
 		end
 	end
 
-	if not bestCF then return false, "Lift/Bunker tidak ditemukan" end
+	if not bestCF then return false, "Titik Escape tidak ditemukan" end
 	hrp.AssemblyLinearVelocity = Vector3.zero
 	hrp.CFrame = bestCF
-	return true, "TP: " .. bestName
+	return true, "TP Escape: " .. bestName
 end
 
 R.Heartbeat:Connect(function(dt)
@@ -199,7 +199,7 @@ R.Heartbeat:Connect(function(dt)
 	if infAmmo then refill(lp, "ammo"); refill(c, "ammo"); refill(lp:FindFirstChild("Backpack"), "ammo"); refill(c, "mag"); refill(lp:FindFirstChild("Backpack"), "mag") end
 	if bright or noFog then applyLight() end
 	if espPlr then syncPlayerESP() end
-	if espMob or espLoot or espLift then
+	if espMob or espLoot or espEscape then
 		if os.clock() - lastScan > 5 then lastScan = os.clock(); scanESP() end
 		local origPos = hrp and hrp.Position or (W.CurrentCamera and W.CurrentCamera.CFrame.Position)
 		for p, d in pairs(tracked) do
@@ -264,14 +264,14 @@ tog(pages.Main, "CF Move: ON", 80, 97, 8, Color3.fromRGB(55,115,205), function(b
 tog(pages.Main, "Stam: ON", 80, 99, 110, Color3.fromRGB(35,155,110), function(b) infStam = not infStam; b.Text = infStam and "Stam: ON" or "Stam: OFF"; b.BackgroundColor3 = infStam and Color3.fromRGB(35,155,110) or Color3.fromRGB(55,62,88) end)
 tog(pages.Main, "Reset Speed (16)", 114, 201, 8, Color3.fromRGB(155,55,70), function() setSpd(16) end)
 
--- ESP (Monster, Loot, Player, Lift/Bunker)
+-- ESP (Monster, Loot, Player, Escape)
 tog(pages.ESP, "Mob ESP: OFF", 8, 97, 8, Color3.fromRGB(65,52,65), function(b) espMob = not espMob; lastScan = 0; scanESP(); b.Text = espMob and "Mob ESP: ON" or "Mob ESP: OFF"; b.BackgroundColor3 = espMob and Color3.fromRGB(205,55,65) or Color3.fromRGB(65,52,65) end)
 tog(pages.ESP, "Loot ESP: OFF", 8, 99, 110, Color3.fromRGB(65,62,48), function(b) espLoot = not espLoot; lastScan = 0; scanESP(); b.Text = espLoot and "Loot ESP: ON" or "Loot ESP: OFF"; b.BackgroundColor3 = espLoot and Color3.fromRGB(195,145,30) or Color3.fromRGB(65,62,48) end)
 tog(pages.ESP, "Plr ESP: OFF", 38, 97, 8, Color3.fromRGB(52,62,75), function(b) espPlr = not espPlr; syncPlayerESP(); b.Text = espPlr and "Plr ESP: ON" or "Plr ESP: OFF"; b.BackgroundColor3 = espPlr and Color3.fromRGB(45,155,215) or Color3.fromRGB(52,62,75) end)
-tog(pages.ESP, "Lift ESP: OFF", 38, 99, 110, Color3.fromRGB(50,62,82), function(b) espLift = not espLift; lastScan = 0; scanESP(); b.Text = espLift and "Lift ESP: ON" or "Lift ESP: OFF"; b.BackgroundColor3 = espLift and Color3.fromRGB(65,135,235) or Color3.fromRGB(50,62,82) end)
-local espStat = mk("TextLabel", pages.ESP, {Size = UDim2.fromOffset(201,42), Position = UDim2.fromOffset(8,104), BackgroundTransparency = 1, Text = "Lift/Bunker: lift, elevator, bunker", TextColor3 = Color3.fromRGB(205,215,238), Font = Enum.Font.Gotham, TextSize = 10, TextWrapped = true})
-tog(pages.ESP, "TP Lift / Bunker", 70, 201, 8, Color3.fromRGB(45,125,180), function()
-	local _, msg = tpNearestLiftOrBunker()
+tog(pages.ESP, "Escape ESP: OFF", 38, 99, 110, Color3.fromRGB(45,75,65), function(b) espEscape = not espEscape; lastScan = 0; scanESP(); b.Text = espEscape and "Escape ESP: ON" or "Escape ESP: OFF"; b.BackgroundColor3 = espEscape and Color3.fromRGB(40,175,115) or Color3.fromRGB(45,75,65) end)
+local espStat = mk("TextLabel", pages.ESP, {Size = UDim2.fromOffset(201,42), Position = UDim2.fromOffset(8,104), BackgroundTransparency = 1, Text = "Escape: escape, exit, rescue, evac", TextColor3 = Color3.fromRGB(205,215,238), Font = Enum.Font.Gotham, TextSize = 10, TextWrapped = true})
+tog(pages.ESP, "TP Escape", 70, 201, 8, Color3.fromRGB(40,145,105), function()
+	local _, msg = tpNearestEscape()
 	espStat.Text = msg
 end)
 
