@@ -3,7 +3,8 @@ local lp, pg = P.LocalPlayer, P.LocalPlayer:WaitForChild("PlayerGui")
 if pg:FindFirstChild("KizeVHubGUI") then pg.KizeVHubGUI:Destroy() end
 if pg:FindFirstChild("MiniESP") then pg.MiniESP:Destroy() end
 
-local spd, cfOn, bright, infStam, noFog, infAmmo, espMob, espLoot, espPlr, espEscape, drag = 28, true, false, true, false, false, false, false, false, false, false
+local spd, cfOn, bright, infStam, noFog, infAmmo, espMob, espLoot, espPlr, espEscape, drag = 28, false, false, true, false, false, false, false, false, false, false
+local maxEspDist = 180
 local orig = {L.Brightness, L.ClockTime, L.FogEnd, L.FogStart, L.GlobalShadows, L.Ambient, L.OutdoorAmbient}
 local espFolder = Instance.new("Folder", pg); espFolder.Name = "MiniESP"
 
@@ -77,12 +78,12 @@ end
 
 local tracked, plrTracked, lastScan, lastSlow = {}, {}, 0, 0
 local function clearESP()
-	for _, d in pairs(tracked) do if d.bb then d.bb:Destroy() end; if d.hl then d.hl:Destroy() end end
+	for _, d in pairs(tracked) do if d.bb then d.bb:Destroy() end end
 	table.clear(tracked)
 end
 
 local function clearPlayerESP()
-	for _, d in pairs(plrTracked) do if d.bb then d.bb:Destroy() end; if d.hl then d.hl:Destroy() end end
+	for _, d in pairs(plrTracked) do if d.bb then d.bb:Destroy() end end
 	table.clear(plrTracked)
 end
 
@@ -101,23 +102,22 @@ local function syncPlayerESP()
 				alivePlrs[plr] = true
 				local d = plrTracked[plr]
 				if not d or d.char ~= pChar then
-					if d then
-						if d.bb then d.bb:Destroy() end
-						if d.hl then d.hl:Destroy() end
-					end
+					if d and d.bb then d.bb:Destroy() end
 					local col = Color3.fromRGB(90, 220, 255)
-					local hl = Instance.new("Highlight", espFolder)
-					hl.Adornee, hl.FillColor, hl.OutlineColor, hl.FillTransparency = pChar, col, col, 0.7
 					local bb = Instance.new("BillboardGui", espFolder)
-					bb.Adornee, bb.Size, bb.AlwaysOnTop, bb.StudsOffset = pHrp, UDim2.fromOffset(155, 26), true, Vector3.new(0, 3, 0)
+					bb.Adornee, bb.Size, bb.AlwaysOnTop, bb.StudsOffset = pHrp, UDim2.fromOffset(150, 24), true, Vector3.new(0, 3, 0)
 					local tl = Instance.new("TextLabel", bb)
 					tl.Size, tl.BackgroundTransparency, tl.TextColor3, tl.TextStrokeTransparency, tl.Font, tl.TextSize = UDim2.fromScale(1, 1), 1, col, 0, Enum.Font.GothamBold, 11
-					d = {bb = bb, hl = hl, tl = tl, char = pChar, hrp = pHrp, hum = pHum, name = plr.DisplayName}
+					d = {bb = bb, tl = tl, char = pChar, hrp = pHrp, hum = pHum, name = plr.DisplayName}
 					plrTracked[plr] = d
 				end
-				local dist = hrp and math.floor((d.hrp.Position - hrp.Position).Magnitude) or 0
-				d.tl.Text = string.format("[PLR] %s (%dHP | %dm)", d.name, math.floor(d.hum.Health), dist)
-				d.bb.Enabled = true
+				local dist = hrp and (d.hrp.Position - hrp.Position).Magnitude or 0
+				if dist <= maxEspDist then
+					d.tl.Text = string.format("[PLR] %s (%dHP | %dm)", d.name, math.floor(d.hum.Health), math.floor(dist))
+					d.bb.Enabled = true
+				else
+					d.bb.Enabled = false
+				end
 			end
 		end
 	end
@@ -125,7 +125,6 @@ local function syncPlayerESP()
 	for plr, d in pairs(plrTracked) do
 		if not alivePlrs[plr] then
 			if d.bb then d.bb:Destroy() end
-			if d.hl then d.hl:Destroy() end
 			plrTracked[plr] = nil
 		end
 	end
@@ -133,11 +132,8 @@ end
 
 P.PlayerRemoving:Connect(function(plr)
 	local d = plrTracked[plr]
-	if d then
-		if d.bb then d.bb:Destroy() end
-		if d.hl then d.hl:Destroy() end
-		plrTracked[plr] = nil
-	end
+	if d and d.bb then d.bb:Destroy() end
+	plrTracked[plr] = nil
 end)
 
 local function scanESP()
@@ -145,7 +141,7 @@ local function scanESP()
 	if not (espMob or espLoot or espEscape) then return end
 	local cnt = 0
 	for _, desc in ipairs(W:GetDescendants()) do
-		if cnt >= 30 then break end
+		if cnt >= 15 then break end
 		local kind, mut = classify(desc)
 		local p = kind and adornee(desc)
 		if p and p:IsA("BasePart") and not tracked[p] then
@@ -153,11 +149,10 @@ local function scanESP()
 			local col = kind == "mob" and Color3.fromRGB(255,60,60)
 				or (kind == "escape" and Color3.fromRGB(50,235,145)
 				or (mut == "GOLD" and Color3.fromRGB(255,235,90) or (mut == "BLOOD" and Color3.fromRGB(220,20,60) or (mut and Color3.fromRGB(0,255,220) or Color3.fromRGB(255,215,45)))))
-			local hl = Instance.new("Highlight", espFolder); hl.Adornee, hl.FillColor, hl.OutlineColor, hl.FillTransparency = desc, col, col, 0.65
-			local bb = Instance.new("BillboardGui", espFolder); bb.Adornee, bb.Size, bb.AlwaysOnTop, bb.StudsOffset = p, UDim2.fromOffset(165,26), true, Vector3.new(0,2.2,0)
+			local bb = Instance.new("BillboardGui", espFolder); bb.Adornee, bb.Size, bb.AlwaysOnTop, bb.StudsOffset = p, UDim2.fromOffset(155,24), true, Vector3.new(0,2.2,0)
 			local tl = Instance.new("TextLabel", bb); tl.Size, tl.BackgroundTransparency, tl.TextColor3, tl.TextStrokeTransparency, tl.Font, tl.TextSize = UDim2.fromScale(1,1), 1, col, 0, Enum.Font.GothamBold, 11
 			local pre = kind == "mob" and "[MONSTER] " or (kind == "escape" and "[ESCAPE] " or (mut and ("["..mut.."] ") or "[LOOT] "))
-			tracked[p] = {bb = bb, hl = hl, tl = tl, name = desc.Name, model = desc, kind = kind, pre = pre}
+			tracked[p] = {bb = bb, tl = tl, name = desc.Name, model = desc, kind = kind, pre = pre}
 		end
 	end
 end
@@ -196,22 +191,29 @@ R.Heartbeat:Connect(function(dt)
 	local c = lp.Character; local h = c and c:FindFirstChildOfClass("Humanoid"); local hrp = c and c:FindFirstChild("HumanoidRootPart")
 	if h and h.WalkSpeed ~= spd then h.WalkSpeed = spd end
 	if cfOn and h and hrp and h.MoveDirection.Magnitude > 0 then
-		hrp.CFrame += h.MoveDirection * math.max(0, spd - 16) * 0.35 * dt
+		hrp.CFrame += h.MoveDirection * math.max(0, spd - 16) * 0.25 * dt
 	end
 
-	if now - lastSlow >= 0.15 then
+	if now - lastSlow >= 0.6 then
 		lastSlow = now
 		if infStam then refill(lp, "stam"); refill(c, "stam"); refill(h, "stam"); refill(lp:FindFirstChild("leaderstats"), "stam") end
 		if infAmmo then refill(lp, "ammo"); refill(c, "ammo"); refill(lp:FindFirstChild("Backpack"), "ammo"); refill(c, "mag"); refill(lp:FindFirstChild("Backpack"), "mag") end
 		if bright or noFog then applyLight() end
 		if espPlr then syncPlayerESP() end
 		if espMob or espLoot or espEscape then
-			if now - lastScan > 12 then lastScan = now; scanESP() end
+			if now - lastScan > 35 then lastScan = now; scanESP() end
 			local origPos = hrp and hrp.Position or (W.CurrentCamera and W.CurrentCamera.CFrame.Position)
 			for p, d in pairs(tracked) do
 				if p.Parent and d.model.Parent and not blocked(d.model) and origPos then
-					d.tl.Text = d.pre..d.name.." ("..math.floor((p.Position - origPos).Magnitude).."m)"; d.bb.Enabled = true
-				elseif d.bb then d.bb.Enabled = false end
+					local dist = (p.Position - origPos).Magnitude
+					if dist <= maxEspDist then
+						d.tl.Text = d.pre..d.name.." ("..math.floor(dist).."m)"; d.bb.Enabled = true
+					elseif d.bb then
+						d.bb.Enabled = false
+					end
+				elseif d.bb then
+					d.bb.Enabled = false
+				end
 			end
 		end
 	end
@@ -267,7 +269,7 @@ end
 
 tog(pages.Main, "Bright: OFF", 48, 97, 8, Color3.fromRGB(55,62,88), function(b) bright = not bright; applyLight(); b.Text = bright and "Bright: ON" or "Bright: OFF"; b.BackgroundColor3 = bright and Color3.fromRGB(35,155,110) or Color3.fromRGB(55,62,88) end)
 tog(pages.Main, "NoFog: OFF", 48, 99, 110, Color3.fromRGB(55,62,88), function(b) noFog = not noFog; applyLight(); b.Text = noFog and "NoFog: ON" or "NoFog: OFF"; b.BackgroundColor3 = noFog and Color3.fromRGB(45,130,185) or Color3.fromRGB(55,62,88) end)
-tog(pages.Main, "CF Move: ON", 80, 97, 8, Color3.fromRGB(55,115,205), function(b) cfOn = not cfOn; b.Text = cfOn and "CF Move: ON" or "CF Move: OFF"; b.BackgroundColor3 = cfOn and Color3.fromRGB(55,115,205) or Color3.fromRGB(55,62,88) end)
+tog(pages.Main, "CF Move: OFF", 80, 97, 8, Color3.fromRGB(55,62,88), function(b) cfOn = not cfOn; b.Text = cfOn and "CF Move: ON" or "CF Move: OFF"; b.BackgroundColor3 = cfOn and Color3.fromRGB(55,115,205) or Color3.fromRGB(55,62,88) end)
 tog(pages.Main, "Stam: ON", 80, 99, 110, Color3.fromRGB(35,155,110), function(b) infStam = not infStam; b.Text = infStam and "Stam: ON" or "Stam: OFF"; b.BackgroundColor3 = infStam and Color3.fromRGB(35,155,110) or Color3.fromRGB(55,62,88) end)
 tog(pages.Main, "Reset Speed (16)", 114, 201, 8, Color3.fromRGB(155,55,70), function() setSpd(16) end)
 
@@ -276,7 +278,7 @@ tog(pages.ESP, "Mob ESP: OFF", 8, 97, 8, Color3.fromRGB(65,52,65), function(b) e
 tog(pages.ESP, "Loot ESP: OFF", 8, 99, 110, Color3.fromRGB(65,62,48), function(b) espLoot = not espLoot; lastScan = 0; scanESP(); b.Text = espLoot and "Loot ESP: ON" or "Loot ESP: OFF"; b.BackgroundColor3 = espLoot and Color3.fromRGB(195,145,30) or Color3.fromRGB(65,62,48) end)
 tog(pages.ESP, "Plr ESP: OFF", 38, 97, 8, Color3.fromRGB(52,62,75), function(b) espPlr = not espPlr; syncPlayerESP(); b.Text = espPlr and "Plr ESP: ON" or "Plr ESP: OFF"; b.BackgroundColor3 = espPlr and Color3.fromRGB(45,155,215) or Color3.fromRGB(52,62,75) end)
 tog(pages.ESP, "Escape ESP: OFF", 38, 99, 110, Color3.fromRGB(45,75,65), function(b) espEscape = not espEscape; lastScan = 0; scanESP(); b.Text = espEscape and "Escape ESP: ON" or "Escape ESP: OFF"; b.BackgroundColor3 = espEscape and Color3.fromRGB(40,175,115) or Color3.fromRGB(45,75,65) end)
-local espStat = mk("TextLabel", pages.ESP, {Size = UDim2.fromOffset(201,42), Position = UDim2.fromOffset(8,104), BackgroundTransparency = 1, Text = "Escape: escape, exit, rescue, evac", TextColor3 = Color3.fromRGB(205,215,238), Font = Enum.Font.Gotham, TextSize = 10, TextWrapped = true})
+local espStat = mk("TextLabel", pages.ESP, {Size = UDim2.fromOffset(201,42), Position = UDim2.fromOffset(8,104), BackgroundTransparency = 1, Text = "Max jarak ESP: 180m | Scan: 35s", TextColor3 = Color3.fromRGB(205,215,238), Font = Enum.Font.Gotham, TextSize = 10, TextWrapped = true})
 tog(pages.ESP, "TP Escape", 70, 201, 8, Color3.fromRGB(40,145,105), function()
 	local _, msg = tpNearestEscape()
 	espStat.Text = msg
