@@ -5,7 +5,7 @@ if pg:FindFirstChild("MiniESP") then pg.MiniESP:Destroy() end
 
 local spd, cfOn, bright, infStam, noFog, infAmmo, espMob, espLoot, espPlr, drag = 28, false, false, true, false, false, false, false, false, false
 local mobMaxDist = 900
-local otherMaxDist = 180
+local otherMaxDist = 900
 local orig = {L.Brightness, L.ClockTime, L.FogEnd, L.FogStart, L.GlobalShadows, L.Ambient, L.OutdoorAmbient}
 local espFolder = Instance.new("Folder", pg); espFolder.Name = "MiniESP"
 
@@ -238,9 +238,13 @@ R.Heartbeat:Connect(function(dt)
 		hrp.CFrame += h.MoveDirection * math.max(0, spd - 16) * 0.25 * dt
 	end
 
-	if now - lastSlow >= 0.45 then
+	if now - lastSlow >= 0.15 then
 		lastSlow = now
-		if infStam then refill(lp, "stam"); refill(c, "stam"); refill(h, "stam"); refill(lp:FindFirstChild("leaderstats"), "stam") end
+		if infStam then
+			for _, k in ipairs({"stam", "energy", "sprint"}) do
+				refill(lp, k); refill(c, k); refill(h, k); refill(lp:FindFirstChild("leaderstats"), k)
+			end
+		end
 		if infAmmo then refill(lp, "ammo"); refill(c, "ammo"); refill(lp:FindFirstChild("Backpack"), "ammo"); refill(c, "mag"); refill(lp:FindFirstChild("Backpack"), "mag") end
 		if bright or noFog then applyLight() end
 		if espPlr then syncPlayerESP() end
@@ -326,7 +330,7 @@ tog(pages.Main, "Reset Speed (16)", 114, 201, 8, Color3.fromRGB(155,55,70), func
 tog(pages.ESP, "Mob ESP: OFF", 8, 97, 8, Color3.fromRGB(65,52,65), function(b) espMob = not espMob; lastScan = 0; scanESP(); b.Text = espMob and "Mob ESP: ON" or "Mob ESP: OFF"; b.BackgroundColor3 = espMob and Color3.fromRGB(205,55,65) or Color3.fromRGB(65,52,65) end)
 tog(pages.ESP, "Loot ESP: OFF", 8, 99, 110, Color3.fromRGB(65,62,48), function(b) espLoot = not espLoot; lastScan = 0; scanESP(); b.Text = espLoot and "Loot ESP: ON" or "Loot ESP: OFF"; b.BackgroundColor3 = espLoot and Color3.fromRGB(195,145,30) or Color3.fromRGB(65,62,48) end)
 tog(pages.ESP, "Plr ESP: OFF", 38, 201, 8, Color3.fromRGB(52,62,75), function(b) espPlr = not espPlr; syncPlayerESP(); b.Text = espPlr and "Plr ESP: ON" or "Plr ESP: OFF"; b.BackgroundColor3 = espPlr and Color3.fromRGB(45,155,215) or Color3.fromRGB(52,62,75) end)
-local espStat = mk("TextLabel", pages.ESP, {Size = UDim2.fromOffset(201,42), Position = UDim2.fromOffset(8,104), BackgroundTransparency = 1, Text = "Neutral: Long Horse | Mob HL: 900m", TextColor3 = Color3.fromRGB(205,215,238), Font = Enum.Font.Gotham, TextSize = 10, TextWrapped = true})
+local espStat = mk("TextLabel", pages.ESP, {Size = UDim2.fromOffset(201,42), Position = UDim2.fromOffset(8,104), BackgroundTransparency = 1, Text = "Neutral: Long Horse | Plr & Mob: 900m", TextColor3 = Color3.fromRGB(205,215,238), Font = Enum.Font.Gotham, TextSize = 10, TextWrapped = true})
 tog(pages.ESP, "TP Escape", 70, 201, 8, Color3.fromRGB(40,145,105), function()
 	local _, msg = tpNearestEscape()
 	espStat.Text = msg
