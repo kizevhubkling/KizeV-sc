@@ -1,378 +1,300 @@
-llocal Players = game:GetService("Players")
-local Workspace = game:GetService("Workspace")
-local RunService = game:GetService("RunService")
-local Lighting = game:GetService("Lighting")
+local P, L, R, U, W, RS, SP = game:GetService("Players"), game:GetService("Lighting"), game:GetService("RunService"), game:GetService("UserInputService"), game:GetService("Workspace"), game:GetService("ReplicatedStorage"), game:GetService("StarterPack")
+local lp, pg = P.LocalPlayer, P.LocalPlayer:WaitForChild("PlayerGui")
+if pg:FindFirstChild("KizeVHubGUI") then pg.KizeVHubGUI:Destroy() end
+if pg:FindFirstChild("MiniESP") then pg.MiniESP:Destroy() end
 
-local lp = Players.LocalPlayer
-local pg = lp:WaitForChild("PlayerGui")
-if pg:FindFirstChild("KizeV_SidebarPack") then pg.KizeV_SidebarPack:Destroy() end
+local spd, cfOn, bright, infStam, noFog, infAmmo, espMob, espLoot, espPlr, espLift, drag = 28, true, false, true, false, false, false, false, false, false, false
+local orig = {L.Brightness, L.ClockTime, L.FogEnd, L.FogStart, L.GlobalShadows, L.Ambient, L.OutdoorAmbient}
+local espFolder = Instance.new("Folder", pg); espFolder.Name = "MiniESP"
 
--- === STATE ===
-local espEnabled = false
-local infStamEnabled = false
-local fullbrightEnabled = false
-local noFogEnabled = false
-local sidebarOpen = true
+local function applyLight()
+	L.Brightness, L.ClockTime, L.GlobalShadows = bright and 2 or orig[1], bright and 14 or orig[2], bright and false or orig[5]
+	L.Ambient, L.OutdoorAmbient = bright and Color3.new(1,1,1) or orig[6], bright and Color3.new(1,1,1) or orig[7]
+	L.FogStart, L.FogEnd = noFog and 1e6 or orig[4], noFog and 1e6 or orig[3]
+	for _, v in ipairs(L:GetDescendants()) do
+		if v:IsA("Atmosphere") then
+			if not v:GetAttribute("_D") then v:SetAttribute("_D", v.Density) end
+			v.Density = noFog and 0 or v:GetAttribute("_D")
+		end
+	end
+end
 
-local espFolder = Instance.new("Folder")
-espFolder.Name = "KizeV_PlayerESP"
-espFolder.Parent = pg
+local function refill(root, key)
+	if not root then return end
+	for a, v in pairs(root:GetAttributes()) do
+		if type(v) == "number" and a:lower():find(key, 1, true) then
+			local m = root:GetAttribute("Max"..a) or 999
+			if v < m then root:SetAttribute(a, m) end
+		end
+	end
+	for _, d in ipairs(root:GetDescendants()) do
+		if (d:IsA("NumberValue") or d:IsA("IntValue")) and d.Name:lower():find(key, 1, true) then
+			if d.Value < 999 then d.Value = 999 end
+		end
+	end
+end
 
-local origLighting = {
-	Brightness = Lighting.Brightness,
-	ClockTime = Lighting.ClockTime,
-	GlobalShadows = Lighting.GlobalShadows,
-	FogEnd = Lighting.FogEnd,
-	FogStart = Lighting.FogStart,
-}
+local mobKeys = {"siren", "cartoon", "dog", "long", "horse"}
+local lootKeys = {"gas", "fuel", "battery", "tire", "wheel", "hubcap", "tool", "box", "lantern", "lamp"}
+local liftKeys = {"lift", "elevator", "bunker"}
+local ignoreKeys = {"generator", "door", "north", "south", "east", "west"}
+local mutKeys = {"gold", "blood", "ruby", "diamond", "emerald", "corrupt", "void", "shiny", "toxic", "crystal"}
 
--- === 1. PLAYER ESP ===
+local function blocked(inst)
+	for _, plr in ipairs(P:GetPlayers()) do
+		if plr.Character and (inst == plr.Character or inst:IsDescendantOf(plr.Character)) then return true end
+	end
+	if lp:FindFirstChild("Backpack") and inst:IsDescendantOf(lp.Backpack) then return true end
+	local n = inst.Name:lower()
+	for _, k in ipairs(ignoreKeys) do if n:find(k, 1, true) then return true end end
+	return false
+end
+
+local function getMut(inst)
+	local s = inst.Name:lower()
+	for a, v in pairs(inst:GetAttributes()) do s = s.." "..tostring(a):lower().." "..tostring(v):lower() end
+	for _, m in ipairs(mutKeys) do if s:find(m, 1, true) then return m:upper() end end
+end
+
+local function classify(inst)
+	if blocked(inst) then return nil end
+	local n = inst.Name:lower()
+	if espLift and (inst:IsA("Model") or inst:IsA("BasePart")) then
+		for _, k in ipairs(liftKeys) do
+			if n:find(k, 1, true) then return "lift" end
+		end
+	end
+	if not (inst:IsA("Model") or inst:IsA("Tool")) then return nil end
+	if espMob then for _, k in ipairs(mobKeys) do if n:find(k, 1, true) then return "mob" end end end
+	if espLoot then for _, k in ipairs(lootKeys) do if n:find(k, 1, true) then return "loot", getMut(inst) end end end
+end
+
+local function adornee(inst)
+	if inst:IsA("BasePart") then return inst end
+	return inst:IsA("Model") and (inst.PrimaryPart or inst:FindFirstChild("HumanoidRootPart") or inst:FindFirstChildWhichIsA("BasePart"))
+		or (inst:IsA("Tool") and (inst:FindFirstChild("Handle") or inst:FindFirstChildWhichIsA("BasePart")))
+end
+
+local tracked, plrTracked, lastScan = {}, {}, 0
 local function clearESP()
-	espFolder:ClearAllChildren()
+	for _, d in pairs(tracked) do if d.bb then d.bb:Destroy() end; if d.hl then d.hl:Destroy() end end
+	table.clear(tracked)
 end
 
-local function createPlayerESP(plr)
-	if plr == lp then return end
-	local char = plr.Character
+local function clearPlayerESP()
+	for _, d in pairs(plrTracked) do if d.bb then d.bb:Destroy() end; if d.hl then d.hl:Destroy() end end
+	table.clear(plrTracked)
+end
+
+local function syncPlayerESP()
+	if not espPlr then clearPlayerESP(); return end
+	local char = lp.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not (char and hrp and hum) then return end
+	local alivePlrs = {}
 
-	local hl = Instance.new("Highlight")
-	hl.Name = plr.Name .. "_HL"
-	hl.Adornee = char
-	hl.FillColor = Color3.fromRGB(255, 85, 85)
-	hl.OutlineColor = Color3.fromRGB(255, 255, 255)
-	hl.FillTransparency = 0.65
-	hl.OutlineTransparency = 0
-	hl.Parent = espFolder
+	for _, plr in ipairs(P:GetPlayers()) do
+		if plr ~= lp and plr.Character then
+			local pChar = plr.Character
+			local pHrp = pChar:FindFirstChild("HumanoidRootPart")
+			local pHum = pChar:FindFirstChildOfClass("Humanoid")
+			if pHrp and pHum and pHum.Health > 0 then
+				alivePlrs[plr] = true
+				local d = plrTracked[plr]
+				if not d or d.char ~= pChar then
+					if d then
+						if d.bb then d.bb:Destroy() end
+						if d.hl then d.hl:Destroy() end
+					end
+					local col = Color3.fromRGB(90, 220, 255)
+					local hl = Instance.new("Highlight", espFolder)
+					hl.Adornee, hl.FillColor, hl.OutlineColor, hl.FillTransparency = pChar, col, col, 0.7
+					local bb = Instance.new("BillboardGui", espFolder)
+					bb.Adornee, bb.Size, bb.AlwaysOnTop, bb.StudsOffset = pHrp, UDim2.fromOffset(155, 26), true, Vector3.new(0, 3, 0)
+					local tl = Instance.new("TextLabel", bb)
+					tl.Size, tl.BackgroundTransparency, tl.TextColor3, tl.TextStrokeTransparency, tl.Font, tl.TextSize = UDim2.fromScale(1, 1), 1, col, 0, Enum.Font.GothamBold, 11
+					d = {bb = bb, hl = hl, tl = tl, char = pChar, hrp = pHrp, hum = pHum, name = plr.DisplayName}
+					plrTracked[plr] = d
+				end
+				local dist = hrp and math.floor((d.hrp.Position - hrp.Position).Magnitude) or 0
+				d.tl.Text = string.format("[PLR] %s (%dHP | %dm)", d.name, math.floor(d.hum.Health), dist)
+				d.bb.Enabled = true
+			end
+		end
+	end
 
-	local bbg = Instance.new("BillboardGui")
-	bbg.Name = plr.Name .. "_Tag"
-	bbg.Adornee = hrp
-	bbg.Size = UDim2.fromOffset(124, 30)
-	bbg.StudsOffset = Vector3.new(0, 3.2, 0)
-	bbg.AlwaysOnTop = true
-	bbg.Parent = espFolder
-
-	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.fromScale(1, 1)
-	lbl.BackgroundTransparency = 1
-	lbl.TextColor3 = Color3.new(1, 1, 1)
-	lbl.TextStrokeTransparency = 0.2
-	lbl.Font = Enum.Font.GothamBold
-	lbl.TextSize = 11
-	lbl.Text = string.format("%s [%dHP]", plr.DisplayName, math.floor(hum.Health))
-	lbl.Parent = bbg
+	for plr, d in pairs(plrTracked) do
+		if not alivePlrs[plr] then
+			if d.bb then d.bb:Destroy() end
+			if d.hl then d.hl:Destroy() end
+			plrTracked[plr] = nil
+		end
+	end
 end
 
-local function refreshESP()
+P.PlayerRemoving:Connect(function(plr)
+	local d = plrTracked[plr]
+	if d then
+		if d.bb then d.bb:Destroy() end
+		if d.hl then d.hl:Destroy() end
+		plrTracked[plr] = nil
+	end
+end)
+
+local function scanESP()
 	clearESP()
-	if not espEnabled then return end
-	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr ~= lp then
-			createPlayerESP(plr)
+	if not (espMob or espLoot or espLift) then return end
+	local cnt = 0
+	for _, desc in ipairs(W:GetDescendants()) do
+		if cnt >= 55 then break end
+		local kind, mut = classify(desc)
+		local p = kind and adornee(desc)
+		if p and p:IsA("BasePart") and not tracked[p] then
+			cnt += 1
+			local col = kind == "mob" and Color3.fromRGB(255,60,60)
+				or (kind == "lift" and Color3.fromRGB(85,175,255)
+				or (mut == "GOLD" and Color3.fromRGB(255,235,90) or (mut == "BLOOD" and Color3.fromRGB(220,20,60) or (mut and Color3.fromRGB(0,255,220) or Color3.fromRGB(255,215,45)))))
+			local hl = Instance.new("Highlight", espFolder); hl.Adornee, hl.FillColor, hl.OutlineColor, hl.FillTransparency = desc, col, col, 0.65
+			local bb = Instance.new("BillboardGui", espFolder); bb.Adornee, bb.Size, bb.AlwaysOnTop, bb.StudsOffset = p, UDim2.fromOffset(165,26), true, Vector3.new(0,2.2,0)
+			local tl = Instance.new("TextLabel", bb); tl.Size, tl.BackgroundTransparency, tl.TextColor3, tl.TextStrokeTransparency, tl.Font, tl.TextSize = UDim2.fromScale(1,1), 1, col, 0, Enum.Font.GothamBold, 11
+			local pre = kind == "mob" and "[MONSTER] " or (kind == "lift" and "[LIFT/BUNKER] " or (mut and ("["..mut.."] ") or "[LOOT] "))
+			tracked[p] = {bb = bb, hl = hl, tl = tl, name = desc.Name, model = desc, kind = kind, pre = pre}
 		end
 	end
 end
 
-Players.PlayerRemoving:Connect(function(plr)
-	local hl = espFolder:FindFirstChild(plr.Name .. "_HL")
-	local tag = espFolder:FindFirstChild(plr.Name .. "_Tag")
-	if hl then hl:Destroy() end
-	if tag then tag:Destroy() end
-end)
-
--- === 2. INFINITE STAMINA ===
-local stamKeywords = {"stam", "stamina", "energy", "sprint"}
-
-local function refillStamina()
-	if not infStamEnabled then return end
-	local char = lp.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-
-	for _, container in ipairs({char, hum, lp}) do
-		if container then
-			for attrName, val in pairs(container:GetAttributes()) do
-				local low = attrName:lower()
-				for _, kw in ipairs(stamKeywords) do
-					if low:find(kw, 1, true) and type(val) == "number" then
-						pcall(function()
-							container:SetAttribute(attrName, 100)
-						end)
-					end
-				end
-			end
-
-			for _, obj in ipairs(container:GetDescendants()) do
-				if obj:IsA("NumberValue") or obj:IsA("IntValue") then
-					local low = obj.Name:lower()
-					for _, kw in ipairs(stamKeywords) do
-						if low:find(kw, 1, true) then
-							pcall(function()
-								obj.Value = 100
-							end)
-						end
-					end
-				end
-			end
-		end
-	end
-end
-
--- === 3. FULLBRIGHT & 4. NO FOG ===
-local function applyVisuals()
-	if fullbrightEnabled then
-		Lighting.Brightness = 2.2
-		Lighting.ClockTime = 14
-		Lighting.GlobalShadows = false
-	else
-		Lighting.Brightness = origLighting.Brightness
-		Lighting.ClockTime = origLighting.ClockTime
-		Lighting.GlobalShadows = origLighting.GlobalShadows
-	end
-
-	if noFogEnabled then
-		Lighting.FogEnd = 1e6
-		Lighting.FogStart = 1e5
-		for _, v in ipairs(Lighting:GetChildren()) do
-			if v:IsA("Atmosphere") then
-				if v:GetAttribute("_origDensity") == nil then
-					v:SetAttribute("_origDensity", v.Density)
-				end
-				v.Density = 0
-			end
-		end
-	else
-		Lighting.FogEnd = origLighting.FogEnd
-		Lighting.FogStart = origLighting.FogStart
-		for _, v in ipairs(Lighting:GetChildren()) do
-			if v:IsA("Atmosphere") then
-				local d = v:GetAttribute("_origDensity")
-				if d ~= nil then
-					v.Density = d
-				end
-			end
-		end
-	end
-end
-
--- === 5. ESCAPE TO BUNKER ===
-local function findBunkerTarget()
-	for _, desc in ipairs(Workspace:GetDescendants()) do
-		if desc.Name:lower():find("bunker", 1, true) then
-			if desc:IsA("BasePart") then
-				return desc.CFrame + Vector3.new(0, 4, 0), desc:GetFullName()
-			elseif desc:IsA("Model") then
-				return desc:GetPivot() + Vector3.new(0, 4, 0), desc:GetFullName()
-			end
-		end
-	end
-	return nil, nil
-end
-
-local function escapeToBunker()
+local function tpNearestLiftOrBunker()
 	local char = lp.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	if not hrp then
-		return false, "Karakter belum siap"
+	if not hrp then return false, "Karakter belum siap" end
+
+	local bestCF, bestDist, bestName = nil, math.huge, nil
+	for _, desc in ipairs(W:GetDescendants()) do
+		local n = desc.Name:lower()
+		local isTarget = false
+		for _, k in ipairs(liftKeys) do
+			if n:find(k, 1, true) then isTarget = true; break end
+		end
+		if isTarget and (desc:IsA("BasePart") or desc:IsA("Model")) and not blocked(desc) then
+			local cf = desc:IsA("BasePart") and desc.CFrame or desc:GetPivot()
+			local d = (cf.Position - hrp.Position).Magnitude
+			if d > 1 and d < bestDist then
+				bestDist = d
+				bestCF = cf + Vector3.new(0, 4, 0)
+				bestName = desc.Name
+			end
+		end
 	end
 
-	local cf, path = findBunkerTarget()
-	if not cf then
-		return false, "Objek 'bunker' tidak ditemukan"
-	end
-
+	if not bestCF then return false, "Lift/Bunker tidak ditemukan" end
 	hrp.AssemblyLinearVelocity = Vector3.zero
-	hrp.CFrame = cf
-	return true, "TP: " .. path
+	hrp.CFrame = bestCF
+	return true, "TP: " .. bestName
 end
 
--- === LOOP UTAMA ===
-RunService.Heartbeat:Connect(function()
-	if infStamEnabled then
-		refillStamina()
-	end
-
-	if fullbrightEnabled or noFogEnabled then
-		applyVisuals()
-	end
-
-	if espEnabled then
-		local char = lp.Character
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		for _, plr in ipairs(Players:GetPlayers()) do
-			if plr ~= lp then
-				local pChar = plr.Character
-				local pHrp = pChar and pChar:FindFirstChild("HumanoidRootPart")
-				local pHum = pChar and pChar:FindFirstChildOfClass("Humanoid")
-				local tag = espFolder:FindFirstChild(plr.Name .. "_Tag")
-				local hl = espFolder:FindFirstChild(plr.Name .. "_HL")
-
-				if pChar and pHrp and pHum and pHum.Health > 0 then
-					if not hl or not tag then
-						createPlayerESP(plr)
-						tag = espFolder:FindFirstChild(plr.Name .. "_Tag")
-					end
-					local lbl = tag and tag:FindFirstChildOfClass("TextLabel")
-					if lbl then
-						local dist = hrp and math.floor((pHrp.Position - hrp.Position).Magnitude) or 0
-						lbl.Text = string.format("%s | %dHP | %dm", plr.DisplayName, math.floor(pHum.Health), dist)
-					end
-				else
-					if hl then hl:Destroy() end
-					if tag then tag:Destroy() end
-				end
-			end
+R.Heartbeat:Connect(function(dt)
+	local c = lp.Character; local h = c and c:FindFirstChildOfClass("Humanoid"); local hrp = c and c:FindFirstChild("HumanoidRootPart")
+	if h then h.WalkSpeed = spd end
+	if cfOn and h and hrp and h.MoveDirection.Magnitude > 0 then hrp.CFrame += h.MoveDirection * math.max(0, spd - 16) * 0.35 * dt end
+	if infStam then refill(lp, "stam"); refill(c, "stam"); refill(h, "stam"); refill(lp:FindFirstChild("leaderstats"), "stam") end
+	if infAmmo then refill(lp, "ammo"); refill(c, "ammo"); refill(lp:FindFirstChild("Backpack"), "ammo"); refill(c, "mag"); refill(lp:FindFirstChild("Backpack"), "mag") end
+	if bright or noFog then applyLight() end
+	if espPlr then syncPlayerESP() end
+	if espMob or espLoot or espLift then
+		if os.clock() - lastScan > 5 then lastScan = os.clock(); scanESP() end
+		local origPos = hrp and hrp.Position or (W.CurrentCamera and W.CurrentCamera.CFrame.Position)
+		for p, d in pairs(tracked) do
+			if p.Parent and d.model.Parent and not blocked(d.model) and origPos then
+				d.tl.Text = d.pre..d.name.." ("..math.floor((p.Position - origPos).Magnitude).."m)"; d.bb.Enabled = true
+			elseif d.bb then d.bb.Enabled = false end
 		end
 	end
 end)
 
--- === GUI SIDEBAR + BUKA TUTUP ===
-local gui = Instance.new("ScreenGui")
-gui.Name = "KizeV_SidebarPack"
-gui.ResetOnSpawn = false
-gui.Parent = pg
+-- === GUI KIZEV HUB ===
+local gui = Instance.new("ScreenGui", pg); gui.Name, gui.ResetOnSpawn = "KizeVHubGUI", false
+local function mk(cls, par, props)
+	local o = Instance.new(cls, par)
+	for k, v in pairs(props) do o[k] = v end
+	if cls:find("Button") or cls == "Frame" or cls == "TextBox" then Instance.new("UICorner", o).CornerRadius = UDim.new(0, 6) end
+	return o
+end
 
--- Tombol kecil saat sidebar ditutup
-local openBtn = Instance.new("TextButton")
-openBtn.Name = "OpenSidebarBtn"
-openBtn.Size = UDim2.fromOffset(78, 30)
-openBtn.Position = UDim2.fromOffset(10, 120)
-openBtn.BackgroundColor3 = Color3.fromRGB(28, 34, 54)
-openBtn.Text = "KizeV +"
-openBtn.TextColor3 = Color3.new(1, 1, 1)
-openBtn.Font = Enum.Font.GothamBold
-openBtn.TextSize = 12
-openBtn.Visible = false
-openBtn.Active = true
-openBtn.Draggable = true
-openBtn.Parent = gui
-Instance.new("UICorner", openBtn).CornerRadius = UDim.new(0, 8)
+local openBtn = mk("TextButton", gui, {Size = UDim2.fromOffset(64,28), Position = UDim2.fromScale(0.05,0.2), BackgroundColor3 = Color3.fromRGB(45,75,150), Text = "KizeV", TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 12, Active = true, Draggable = true})
+local win = mk("Frame", gui, {Size = UDim2.fromOffset(315,216), Position = UDim2.fromScale(0.26,0.22), BackgroundColor3 = Color3.fromRGB(22,26,42), Active = true, Draggable = true})
+local top = mk("Frame", win, {Size = UDim2.new(1,0,0,28), BackgroundColor3 = Color3.fromRGB(32,38,62)})
+mk("TextLabel", top, {Size = UDim2.new(1,-64,1,0), Position = UDim2.fromOffset(10,0), BackgroundTransparency = 1, Text = "KizeV Hub", TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left})
+local minBtn = mk("TextButton", top, {Size = UDim2.fromOffset(22,20), Position = UDim2.new(1,-50,0,4), BackgroundColor3 = Color3.fromRGB(60,72,108), Text = "-", TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 13})
+local xBtn = mk("TextButton", top, {Size = UDim2.fromOffset(22,20), Position = UDim2.new(1,-26,0,4), BackgroundColor3 = Color3.fromRGB(165,50,65), Text = "x", TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 12})
 
--- Panel sidebar utama di sisi kiri
-local sidebar = Instance.new("Frame")
-sidebar.Name = "SidebarPanel"
-sidebar.Size = UDim2.fromOffset(196, 232)
-sidebar.Position = UDim2.fromOffset(10, 95)
-sidebar.BackgroundColor3 = Color3.fromRGB(22, 26, 40)
-sidebar.Active = true
-sidebar.Draggable = true
-sidebar.Parent = gui
-Instance.new("UICorner", sidebar).CornerRadius = UDim.new(0, 8)
+local side = mk("Frame", win, {Size = UDim2.fromOffset(82,180), Position = UDim2.fromOffset(6,32), BackgroundColor3 = Color3.fromRGB(28,33,52)})
+local body = mk("Frame", win, {Size = UDim2.fromOffset(217,180), Position = UDim2.fromOffset(92,32), BackgroundColor3 = Color3.fromRGB(30,36,56)})
 
--- Header sidebar
-local header = Instance.new("Frame")
-header.Size = UDim2.new(1, 0, 0, 28)
-header.BackgroundColor3 = Color3.fromRGB(32, 38, 58)
-header.Parent = sidebar
-Instance.new("UICorner", header).CornerRadius = UDim.new(0, 8)
+local pages, tabs = {}, {}
+local function openTab(name)
+	for k, p in pairs(pages) do p.Visible = (k == name) end
+	for k, b in pairs(tabs) do b.BackgroundColor3 = (k == name) and Color3.fromRGB(70,108,205) or Color3.fromRGB(42,50,78) end
+end
+for i, name in ipairs({"Main", "ESP", "Weapons"}) do
+	pages[name] = mk("Frame", body, {Size = UDim2.fromScale(1,1), BackgroundTransparency = 1, Visible = false})
+	tabs[name] = mk("TextButton", side, {Size = UDim2.fromOffset(72,26), Position = UDim2.fromOffset(5, 8 + (i-1)*30), BackgroundColor3 = Color3.fromRGB(42,50,78), Text = name, TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 11})
+	tabs[name].MouseButton1Click:Connect(function() openTab(name) end)
+end
 
-local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -38, 1, 0)
-title.Position = UDim2.fromOffset(8, 0)
-title.BackgroundTransparency = 1
-title.Text = "KizeV Sidebar"
-title.TextColor3 = Color3.new(1, 1, 1)
-title.Font = Enum.Font.GothamBold
-title.TextSize = 12
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.Parent = header
+-- Main
+mk("TextLabel", pages.Main, {Size = UDim2.fromOffset(115,22), Position = UDim2.fromOffset(8,6), BackgroundTransparency = 1, Text = "Speed:", TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left})
+local sBox = mk("TextBox", pages.Main, {Size = UDim2.fromOffset(78,22), Position = UDim2.fromOffset(131,6), BackgroundColor3 = Color3.fromRGB(45,55,85), Text = tostring(spd), TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 11, ClearTextOnFocus = false})
+local bar = mk("Frame", pages.Main, {Size = UDim2.fromOffset(201,9), Position = UDim2.fromOffset(8,33), BackgroundColor3 = Color3.fromRGB(50,60,90)})
+local fill = mk("Frame", bar, {Size = UDim2.fromScale((spd-16)/104,1), BackgroundColor3 = Color3.fromRGB(95,165,255)})
 
-local toggleSideBtn = Instance.new("TextButton")
-toggleSideBtn.Size = UDim2.fromOffset(24, 20)
-toggleSideBtn.Position = UDim2.new(1, -28, 0.5, -10)
-toggleSideBtn.BackgroundColor3 = Color3.fromRGB(65, 75, 105)
-toggleSideBtn.Text = "—"
-toggleSideBtn.TextColor3 = Color3.new(1, 1, 1)
-toggleSideBtn.Font = Enum.Font.GothamBold
-toggleSideBtn.TextSize = 12
-toggleSideBtn.Parent = header
-Instance.new("UICorner", toggleSideBtn).CornerRadius = UDim.new(0, 5)
+local function setSpd(v) spd = math.clamp(math.floor(v),16,120); sBox.Text = tostring(spd); fill.Size = UDim2.fromScale((spd-16)/104,1) end
+local function updBar(inp) setSpd(16 + math.clamp((inp.Position.X - bar.AbsolutePosition.X)/bar.AbsoluteSize.X, 0, 1)*104) end
+bar.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag = true; updBar(i) end end)
+U.InputChanged:Connect(function(i) if drag and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then updBar(i) end end)
+U.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag = false end end)
+sBox.FocusLost:Connect(function() setSpd(tonumber(sBox.Text) or spd) end)
 
-local statusLbl = Instance.new("TextLabel")
-statusLbl.Size = UDim2.new(1, -16, 0, 22)
-statusLbl.Position = UDim2.fromOffset(8, 204)
-statusLbl.BackgroundTransparency = 1
-statusLbl.Text = "Sidebar siap"
-statusLbl.TextColor3 = Color3.fromRGB(165, 235, 190)
-statusLbl.Font = Enum.Font.Gotham
-statusLbl.TextSize = 10
-statusLbl.TextTruncate = Enum.TextTruncate.AtEnd
-statusLbl.TextXAlignment = Enum.TextXAlignment.Left
-statusLbl.Parent = sidebar
+local function tog(par, txt, y, w, x, col, fn)
+	local b = mk("TextButton", par, {Size = UDim2.fromOffset(w,26), Position = UDim2.fromOffset(x,y), BackgroundColor3 = col, Text = txt, TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 11})
+	b.MouseButton1Click:Connect(function() fn(b) end); return b
+end
 
-local function setSidebarState(isOpen)
-	sidebarOpen = isOpen
-	sidebar.Visible = isOpen
-	openBtn.Visible = not isOpen
-	if not isOpen then
-		openBtn.Position = sidebar.Position
-	else
-		sidebar.Position = openBtn.Position
+tog(pages.Main, "Bright: OFF", 48, 97, 8, Color3.fromRGB(55,62,88), function(b) bright = not bright; applyLight(); b.Text = bright and "Bright: ON" or "Bright: OFF"; b.BackgroundColor3 = bright and Color3.fromRGB(35,155,110) or Color3.fromRGB(55,62,88) end)
+tog(pages.Main, "NoFog: OFF", 48, 99, 110, Color3.fromRGB(55,62,88), function(b) noFog = not noFog; applyLight(); b.Text = noFog and "NoFog: ON" or "NoFog: OFF"; b.BackgroundColor3 = noFog and Color3.fromRGB(45,130,185) or Color3.fromRGB(55,62,88) end)
+tog(pages.Main, "CF Move: ON", 80, 97, 8, Color3.fromRGB(55,115,205), function(b) cfOn = not cfOn; b.Text = cfOn and "CF Move: ON" or "CF Move: OFF"; b.BackgroundColor3 = cfOn and Color3.fromRGB(55,115,205) or Color3.fromRGB(55,62,88) end)
+tog(pages.Main, "Stam: ON", 80, 99, 110, Color3.fromRGB(35,155,110), function(b) infStam = not infStam; b.Text = infStam and "Stam: ON" or "Stam: OFF"; b.BackgroundColor3 = infStam and Color3.fromRGB(35,155,110) or Color3.fromRGB(55,62,88) end)
+tog(pages.Main, "Reset Speed (16)", 114, 201, 8, Color3.fromRGB(155,55,70), function() setSpd(16) end)
+
+-- ESP (Monster, Loot, Player, Lift/Bunker)
+tog(pages.ESP, "Mob ESP: OFF", 8, 97, 8, Color3.fromRGB(65,52,65), function(b) espMob = not espMob; lastScan = 0; scanESP(); b.Text = espMob and "Mob ESP: ON" or "Mob ESP: OFF"; b.BackgroundColor3 = espMob and Color3.fromRGB(205,55,65) or Color3.fromRGB(65,52,65) end)
+tog(pages.ESP, "Loot ESP: OFF", 8, 99, 110, Color3.fromRGB(65,62,48), function(b) espLoot = not espLoot; lastScan = 0; scanESP(); b.Text = espLoot and "Loot ESP: ON" or "Loot ESP: OFF"; b.BackgroundColor3 = espLoot and Color3.fromRGB(195,145,30) or Color3.fromRGB(65,62,48) end)
+tog(pages.ESP, "Plr ESP: OFF", 38, 97, 8, Color3.fromRGB(52,62,75), function(b) espPlr = not espPlr; syncPlayerESP(); b.Text = espPlr and "Plr ESP: ON" or "Plr ESP: OFF"; b.BackgroundColor3 = espPlr and Color3.fromRGB(45,155,215) or Color3.fromRGB(52,62,75) end)
+tog(pages.ESP, "Lift ESP: OFF", 38, 99, 110, Color3.fromRGB(50,62,82), function(b) espLift = not espLift; lastScan = 0; scanESP(); b.Text = espLift and "Lift ESP: ON" or "Lift ESP: OFF"; b.BackgroundColor3 = espLift and Color3.fromRGB(65,135,235) or Color3.fromRGB(50,62,82) end)
+local espStat = mk("TextLabel", pages.ESP, {Size = UDim2.fromOffset(201,42), Position = UDim2.fromOffset(8,104), BackgroundTransparency = 1, Text = "Lift/Bunker: lift, elevator, bunker", TextColor3 = Color3.fromRGB(205,215,238), Font = Enum.Font.Gotham, TextSize = 10, TextWrapped = true})
+tog(pages.ESP, "TP Lift / Bunker", 70, 201, 8, Color3.fromRGB(45,125,180), function()
+	local _, msg = tpNearestLiftOrBunker()
+	espStat.Text = msg
+end)
+
+-- Weapons
+tog(pages.Weapons, "Inf Ammo: OFF", 12, 201, 8, Color3.fromRGB(55,62,88), function(b) infAmmo = not infAmmo; b.Text = infAmmo and "Inf Ammo: ON" or "Inf Ammo: OFF"; b.BackgroundColor3 = infAmmo and Color3.fromRGB(40,145,195) or Color3.fromRGB(55,62,88) end)
+local wStat = mk("TextLabel", pages.Weapons, {Size = UDim2.fromOffset(201,64), Position = UDim2.fromOffset(8,80), BackgroundTransparency = 1, Text = "Status: Siap dicoba", TextColor3 = Color3.fromRGB(205,215,238), Font = Enum.Font.Gotham, TextSize = 10, TextWrapped = true})
+tog(pages.Weapons, "Give Minigun (Try)", 46, 201, 8, Color3.fromRGB(130,80,35), function()
+	local bp = lp:FindFirstChild("Backpack")
+	for _, src in ipairs({RS, W, SP}) do
+		for _, d in ipairs(src:GetDescendants()) do
+			if d:IsA("Tool") and d.Name:lower():find("minigun", 1, true) and bp then
+				local ok, c = pcall(function() return d:Clone() end)
+				if ok and c then c.Parent = bp; wStat.Text = "Status: Clone Minigun masuk Backpack"; wStat.TextColor3 = Color3.fromRGB(110,240,165); return end
+			end
+		end
 	end
-end
-
-toggleSideBtn.MouseButton1Click:Connect(function()
-	setSidebarState(false)
+	wStat.Text = "Status: Minigun tidak ada di client"; wStat.TextColor3 = Color3.fromRGB(255,150,120)
 end)
 
-openBtn.MouseButton1Click:Connect(function()
-	setSidebarState(true)
-end)
+local mini = false
+minBtn.MouseButton1Click:Connect(function() mini = not mini; side.Visible, body.Visible = not mini, not mini; win.Size = mini and UDim2.fromOffset(315,28) or UDim2.fromOffset(315,216); minBtn.Text = mini and "+" or "-" end)
+xBtn.MouseButton1Click:Connect(function() win.Visible = false end)
+openBtn.MouseButton1Click:Connect(function() win.Visible = not win.Visible end)
 
-local function mkToggle(label, y, getState, setState, onToggle)
-	local b = Instance.new("TextButton")
-	b.Size = UDim2.new(1, -16, 0, 26)
-	b.Position = UDim2.fromOffset(8, y)
-	b.BackgroundColor3 = Color3.fromRGB(55, 63, 88)
-	b.Text = label .. ": OFF"
-	b.TextColor3 = Color3.new(1, 1, 1)
-	b.Font = Enum.Font.GothamBold
-	b.TextSize = 11
-	b.Parent = sidebar
-	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
-
-	b.MouseButton1Click:Connect(function()
-		local nextVal = not getState()
-		setState(nextVal)
-		b.Text = label .. (nextVal and ": ON" or ": OFF")
-		b.BackgroundColor3 = nextVal and Color3.fromRGB(35, 165, 115) or Color3.fromRGB(55, 63, 88)
-		if onToggle then onToggle(nextVal) end
-	end)
-end
-
-mkToggle("Player ESP", 34, function() return espEnabled end, function(v) espEnabled = v end, function(v)
-	refreshESP()
-	statusLbl.Text = v and "Player ESP aktif" or "Player ESP mati"
-end)
-
-mkToggle("Infinite Stam", 64, function() return infStamEnabled end, function(v) infStamEnabled = v end, function(v)
-	statusLbl.Text = v and "Infinite Stam aktif" or "Infinite Stam mati"
-end)
-
-mkToggle("Fullbright", 94, function() return fullbrightEnabled end, function(v) fullbrightEnabled = v end, function(v)
-	applyVisuals()
-	statusLbl.Text = v and "Fullbright aktif" or "Fullbright mati"
-end)
-
-mkToggle("No Fog", 124, function() return noFogEnabled end, function(v) noFogEnabled = v end, function(v)
-	applyVisuals()
-	statusLbl.Text = v and "No Fog aktif" or "No Fog mati"
-end)
-
-local bunkerBtn = Instance.new("TextButton")
-bunkerBtn.Size = UDim2.new(1, -16, 0, 28)
-bunkerBtn.Position = UDim2.fromOffset(8, 162)
-bunkerBtn.BackgroundColor3 = Color3.fromRGB(45, 130, 185)
-bunkerBtn.Text = "Escape to Bunker"
-bunkerBtn.TextColor3 = Color3.new(1, 1, 1)
-bunkerBtn.Font = Enum.Font.GothamBold
-bunkerBtn.TextSize = 11
-bunkerBtn.Parent = sidebar
-Instance.new("UICorner", bunkerBtn).CornerRadius = UDim.new(0, 6)
-
-bunkerBtn.MouseButton1Click:Connect(function()
-	local _, msg = escapeToBunker()
-	statusLbl.Text = msg
-end)
+openTab("Main")
+applyLight()
