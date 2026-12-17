@@ -75,7 +75,7 @@ local function adornee(inst)
 		or (inst:IsA("Tool") and (inst:FindFirstChild("Handle") or inst:FindFirstChildWhichIsA("BasePart")))
 end
 
-local tracked, plrTracked, lastScan = {}, {}, 0
+local tracked, plrTracked, lastScan, lastSlow = {}, {}, 0, 0
 local function clearESP()
 	for _, d in pairs(tracked) do if d.bb then d.bb:Destroy() end; if d.hl then d.hl:Destroy() end end
 	table.clear(tracked)
@@ -145,7 +145,7 @@ local function scanESP()
 	if not (espMob or espLoot or espEscape) then return end
 	local cnt = 0
 	for _, desc in ipairs(W:GetDescendants()) do
-		if cnt >= 55 then break end
+		if cnt >= 30 then break end
 		local kind, mut = classify(desc)
 		local p = kind and adornee(desc)
 		if p and p:IsA("BasePart") and not tracked[p] then
@@ -192,20 +192,27 @@ local function tpNearestEscape()
 end
 
 R.Heartbeat:Connect(function(dt)
+	local now = os.clock()
 	local c = lp.Character; local h = c and c:FindFirstChildOfClass("Humanoid"); local hrp = c and c:FindFirstChild("HumanoidRootPart")
-	if h then h.WalkSpeed = spd end
-	if cfOn and h and hrp and h.MoveDirection.Magnitude > 0 then hrp.CFrame += h.MoveDirection * math.max(0, spd - 16) * 0.35 * dt end
-	if infStam then refill(lp, "stam"); refill(c, "stam"); refill(h, "stam"); refill(lp:FindFirstChild("leaderstats"), "stam") end
-	if infAmmo then refill(lp, "ammo"); refill(c, "ammo"); refill(lp:FindFirstChild("Backpack"), "ammo"); refill(c, "mag"); refill(lp:FindFirstChild("Backpack"), "mag") end
-	if bright or noFog then applyLight() end
-	if espPlr then syncPlayerESP() end
-	if espMob or espLoot or espEscape then
-		if os.clock() - lastScan > 5 then lastScan = os.clock(); scanESP() end
-		local origPos = hrp and hrp.Position or (W.CurrentCamera and W.CurrentCamera.CFrame.Position)
-		for p, d in pairs(tracked) do
-			if p.Parent and d.model.Parent and not blocked(d.model) and origPos then
-				d.tl.Text = d.pre..d.name.." ("..math.floor((p.Position - origPos).Magnitude).."m)"; d.bb.Enabled = true
-			elseif d.bb then d.bb.Enabled = false end
+	if h and h.WalkSpeed ~= spd then h.WalkSpeed = spd end
+	if cfOn and h and hrp and h.MoveDirection.Magnitude > 0 then
+		hrp.CFrame += h.MoveDirection * math.max(0, spd - 16) * 0.35 * dt
+	end
+
+	if now - lastSlow >= 0.15 then
+		lastSlow = now
+		if infStam then refill(lp, "stam"); refill(c, "stam"); refill(h, "stam"); refill(lp:FindFirstChild("leaderstats"), "stam") end
+		if infAmmo then refill(lp, "ammo"); refill(c, "ammo"); refill(lp:FindFirstChild("Backpack"), "ammo"); refill(c, "mag"); refill(lp:FindFirstChild("Backpack"), "mag") end
+		if bright or noFog then applyLight() end
+		if espPlr then syncPlayerESP() end
+		if espMob or espLoot or espEscape then
+			if now - lastScan > 12 then lastScan = now; scanESP() end
+			local origPos = hrp and hrp.Position or (W.CurrentCamera and W.CurrentCamera.CFrame.Position)
+			for p, d in pairs(tracked) do
+				if p.Parent and d.model.Parent and not blocked(d.model) and origPos then
+					d.tl.Text = d.pre..d.name.." ("..math.floor((p.Position - origPos).Magnitude).."m)"; d.bb.Enabled = true
+				elseif d.bb then d.bb.Enabled = false end
+			end
 		end
 	end
 end)
