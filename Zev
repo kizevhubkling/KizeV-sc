@@ -3,9 +3,11 @@ local lp, pg = P.LocalPlayer, P.LocalPlayer:WaitForChild("PlayerGui")
 if pg:FindFirstChild("KizeVHubGUI") then pg.KizeVHubGUI:Destroy() end
 if pg:FindFirstChild("MiniESP") then pg.MiniESP:Destroy() end
 
-local spd, cfOn, bright, infStam, noFog, infAmmo, espMob, espLoot, espPlr, drag = 28, false, false, true, false, false, false, false, false, false
+local spd, cfOn, autoRun, bright, infStam, noFog, infAmmo, espMob, espLoot, espPlr, drag = 28, false, false, false, true, false, false, false, false, false, false
+local lockedDir = Vector3.zero
 local mobMaxDist = 900
 local otherMaxDist = 180
+local safeMobRadius = 100
 local orig = {L.Brightness, L.ClockTime, L.FogEnd, L.FogStart, L.GlobalShadows, L.Ambient, L.OutdoorAmbient}
 local espFolder = Instance.new("Folder", pg); espFolder.Name = "MiniESP"
 
@@ -37,7 +39,7 @@ local function refill(root, key)
 end
 
 local mobKeys = {"siren", "long", "horse", "cartoon", "dog", "cat"}
-local neutralAggroKeys = {"siren", "long", "horse"}
+local threatMobKeys = {"siren", "cartoon", "dog", "cat"}
 local lootKeys = {"gas", "fuel", "battery", "tire", "wheel", "hubcap", "tool", "box", "lantern", "lamp"}
 local escapeKeys = {"escape", "exit", "rescue", "evac"}
 local ignoreKeys = {"generator", "door", "north", "south", "east", "west"}
@@ -59,8 +61,13 @@ local function getMut(inst)
 	for _, m in ipairs(mutKeys) do if s:find(m, 1, true) then return m:upper() end end
 end
 
-local function isNeutralAggroMob(nameLower)
-	for _, k in ipairs(neutralAggroKeys) do
+local function isNeutralLongHorse(nameLower)
+	return nameLower:find("long", 1, true) or nameLower:find("horse", 1, true)
+end
+
+local function isThreatMobName(nameLower)
+	if isNeutralLongHorse(nameLower) then return false end
+	for _, k in ipairs(threatMobKeys) do
 		if nameLower:find(k, 1, true) then return true end
 	end
 	return false
@@ -72,7 +79,7 @@ local function classify(inst)
 	if espMob then
 		for _, k in ipairs(mobKeys) do
 			if n:find(k, 1, true) then
-				return "mob", isNeutralAggroMob(n) and "NEUTRAL/AGGRO" or "HOSTILE"
+				return "mob", isNeutralLongHorse(n) and "NEUTRAL/AGGRO" or "HOSTILE"
 			end
 		end
 	end
@@ -185,7 +192,7 @@ local function scanESP()
 			tl.Size, tl.BackgroundTransparency, tl.TextColor3, tl.TextStrokeTransparency, tl.Font, tl.TextSize = UDim2.fromScale(1, 1), 1, col, 0, Enum.Font.GothamBold, 11
 
 			local pre = isMob
-				and (isNeutralAggro and "[NEUTRAL/AGGRO] " or "[CARTOON] ")
+				and (isNeutralAggro and "[NEUTRAL/AGGRO] " or "[MOB] ")
 				or (extra and ("["..extra.."] ") or "[LOOT] ")
 
 			tracked[p] = {
@@ -201,12 +208,35 @@ local function scanESP()
 	end
 end
 
-local function tpNearestEscape()
+local function collectThreatPositions()
+	local positions = {}
+	for _, desc in ipairs(W:GetDescendants()) do
+		if (desc:IsA("Model") or desc:IsA("BasePart")) and not blocked(desc) then
+			local n = desc.Name:lower()
+			if isThreatMobName(n) then
+				local pos = desc:IsA("BasePart") and desc.Position or desc:GetPivot().Position
+				table.insert(positions, pos)
+			end
+		end
+	end
+	return positions
+end
+
+local function nearestThreatDistance(pos, threatPositions)
+	local minD = math.huge
+	for _, tPos in ipairs(threatPositions) do
+		local d = (tPos - pos).Magnitude
+		if d < minD then minD = d end
+	end
+	return minD
+end
+
+local function tpNearestEscapeSafe()
 	local char = lp.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	if not hrp then return false, "Karakter belum siap" end
 
-	local bestCF, bestDist, bestName = nil, math.huge, nil
+	local candidates = {}
 	for _, desc in ipairs(W:GetDescendants()) do
 		local n = desc.Name:lower()
 		local isTarget = false
@@ -216,24 +246,69 @@ local function tpNearestEscape()
 		if isTarget and (desc:IsA("BasePart") or desc:IsA("Model")) and not blocked(desc) then
 			local cf = desc:IsA("BasePart") and desc.CFrame or desc:GetPivot()
 			local d = (cf.Position - hrp.Position).Magnitude
-			if d > 1 and d < bestDist then
-				bestDist = d
-				bestCF = cf + Vector3.new(0, 4, 0)
-				bestName = desc.Name
+			if d > 1 then
+				table.insert(candidates, {
+					cf = cf + Vector3.new(0, 4, 0),
+					pos = cf.Position,
+					dist = d,
+					name = desc.Name
+				})
 			end
 		end
 	end
 
-	if not bestCF then return false, "Titik Escape tidak ditemukan" end
+	if #candidates == 0 then
+		return false, "Titik Escape tidak ditemukan"
+	end
+
+	table.sort(candidates, function(a, b) return a.dist < b.dist end)
+	local threats = collectThreatPositions()
+
+	local chosen = nil
+	local closestMobOnBlocked = math.huge
+
+	for _, c in ipairs(candidates) do
+		local mobDist = nearestThreatDistance(c.pos, threats)
+		if mobDist >= safeMobRadius then
+			chosen = c
+			break
+		elseif mobDist < closestMobOnBlocked then
+			closestMobOnBlocked = mobDist
+		end
+	end
+
+	if not chosen then
+		return false, string.format("Dibatalkan: ada monster %dm (<%dm) di dekat Escape", math.floor(closestMobOnBlocked), safeMobRadius)
+	end
+
 	hrp.AssemblyLinearVelocity = Vector3.zero
-	hrp.CFrame = bestCF
-	return true, "TP Escape: " .. bestName
+	hrp.CFrame = chosen.cf
+	return true, string.format("TP Aman: %s", chosen.name)
+end
+
+local function syncAutoRun(h)
+	if not autoRun then
+		lockedDir = Vector3.zero
+		return
+	end
+	if h.MoveDirection.Magnitude > 0.05 then
+		local flat = Vector3.new(h.MoveDirection.X, 0, h.MoveDirection.Z)
+		if flat.Magnitude > 0.01 then
+			lockedDir = flat.Unit
+		end
+	end
+	if lockedDir.Magnitude > 0.01 then
+		h:Move(lockedDir, false)
+	end
 end
 
 R.Heartbeat:Connect(function(dt)
 	local now = os.clock()
 	local c = lp.Character; local h = c and c:FindFirstChildOfClass("Humanoid"); local hrp = c and c:FindFirstChild("HumanoidRootPart")
 	if h and h.WalkSpeed ~= spd then h.WalkSpeed = spd end
+	if h and h.Health > 0 then
+		syncAutoRun(h)
+	end
 	if cfOn and h and hrp and h.MoveDirection.Magnitude > 0 then
 		hrp.CFrame += h.MoveDirection * math.max(0, spd - 16) * 0.25 * dt
 	end
@@ -278,14 +353,14 @@ local function mk(cls, par, props)
 end
 
 local openBtn = mk("TextButton", gui, {Size = UDim2.fromOffset(64,28), Position = UDim2.fromScale(0.05,0.2), BackgroundColor3 = Color3.fromRGB(45,75,150), Text = "KizeV", TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 12, Active = true, Draggable = true})
-local win = mk("Frame", gui, {Size = UDim2.fromOffset(315,216), Position = UDim2.fromScale(0.26,0.22), BackgroundColor3 = Color3.fromRGB(22,26,42), Active = true, Draggable = true})
+local win = mk("Frame", gui, {Size = UDim2.fromOffset(315,232), Position = UDim2.fromScale(0.26,0.20), BackgroundColor3 = Color3.fromRGB(22,26,42), Active = true, Draggable = true})
 local top = mk("Frame", win, {Size = UDim2.new(1,0,0,28), BackgroundColor3 = Color3.fromRGB(32,38,62)})
 mk("TextLabel", top, {Size = UDim2.new(1,-64,1,0), Position = UDim2.fromOffset(10,0), BackgroundTransparency = 1, Text = "KizeV Hub", TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left})
 local minBtn = mk("TextButton", top, {Size = UDim2.fromOffset(22,20), Position = UDim2.new(1,-50,0,4), BackgroundColor3 = Color3.fromRGB(60,72,108), Text = "-", TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 13})
 local xBtn = mk("TextButton", top, {Size = UDim2.fromOffset(22,20), Position = UDim2.new(1,-26,0,4), BackgroundColor3 = Color3.fromRGB(165,50,65), Text = "x", TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 12})
 
-local side = mk("Frame", win, {Size = UDim2.fromOffset(82,180), Position = UDim2.fromOffset(6,32), BackgroundColor3 = Color3.fromRGB(28,33,52)})
-local body = mk("Frame", win, {Size = UDim2.fromOffset(217,180), Position = UDim2.fromOffset(92,32), BackgroundColor3 = Color3.fromRGB(30,36,56)})
+local side = mk("Frame", win, {Size = UDim2.fromOffset(82,196), Position = UDim2.fromOffset(6,32), BackgroundColor3 = Color3.fromRGB(28,33,52)})
+local body = mk("Frame", win, {Size = UDim2.fromOffset(217,196), Position = UDim2.fromOffset(92,32), BackgroundColor3 = Color3.fromRGB(30,36,56)})
 
 local pages, tabs = {}, {}
 local function openTab(name)
@@ -320,38 +395,28 @@ tog(pages.Main, "Bright: OFF", 48, 97, 8, Color3.fromRGB(55,62,88), function(b) 
 tog(pages.Main, "NoFog: OFF", 48, 99, 110, Color3.fromRGB(55,62,88), function(b) noFog = not noFog; applyLight(); b.Text = noFog and "NoFog: ON" or "NoFog: OFF"; b.BackgroundColor3 = noFog and Color3.fromRGB(45,130,185) or Color3.fromRGB(55,62,88) end)
 tog(pages.Main, "CF Move: OFF", 80, 97, 8, Color3.fromRGB(55,62,88), function(b) cfOn = not cfOn; b.Text = cfOn and "CF Move: ON" or "CF Move: OFF"; b.BackgroundColor3 = cfOn and Color3.fromRGB(55,115,205) or Color3.fromRGB(55,62,88) end)
 tog(pages.Main, "Stam: ON", 80, 99, 110, Color3.fromRGB(35,155,110), function(b) infStam = not infStam; b.Text = infStam and "Stam: ON" or "Stam: OFF"; b.BackgroundColor3 = infStam and Color3.fromRGB(35,155,110) or Color3.fromRGB(55,62,88) end)
-tog(pages.Main, "Reset Speed (16)", 114, 201, 8, Color3.fromRGB(155,55,70), function() setSpd(16) end)
+tog(pages.Main, "AutoRun: OFF", 112, 201, 8, Color3.fromRGB(55,62,88), function(b)
+	autoRun = not autoRun
+	lockedDir = Vector3.zero
+	b.Text = autoRun and "AutoRun: ON" or "AutoRun: OFF"
+	b.BackgroundColor3 = autoRun and Color3.fromRGB(65,140,210) or Color3.fromRGB(55,62,88)
+	if not autoRun and lp.Character then
+		local h = lp.Character:FindFirstChildOfClass("Humanoid")
+		if h then h:Move(Vector3.zero, false) end
+	end
+end)
+tog(pages.Main, "Reset Speed (16)", 144, 201, 8, Color3.fromRGB(155,55,70), function() setSpd(16) end)
 
--- ESP (Monster Highlight Jauh, Loot, Player + Tombol TP Escape)
+-- ESP (Monster Highlight Jauh, Loot, Player + Safe TP Escape 100m)
 tog(pages.ESP, "Mob ESP: OFF", 8, 97, 8, Color3.fromRGB(65,52,65), function(b) espMob = not espMob; lastScan = 0; scanESP(); b.Text = espMob and "Mob ESP: ON" or "Mob ESP: OFF"; b.BackgroundColor3 = espMob and Color3.fromRGB(205,55,65) or Color3.fromRGB(65,52,65) end)
 tog(pages.ESP, "Loot ESP: OFF", 8, 99, 110, Color3.fromRGB(65,62,48), function(b) espLoot = not espLoot; lastScan = 0; scanESP(); b.Text = espLoot and "Loot ESP: ON" or "Loot ESP: OFF"; b.BackgroundColor3 = espLoot and Color3.fromRGB(195,145,30) or Color3.fromRGB(65,62,48) end)
 tog(pages.ESP, "Plr ESP: OFF", 38, 201, 8, Color3.fromRGB(52,62,75), function(b) espPlr = not espPlr; syncPlayerESP(); b.Text = espPlr and "Plr ESP: ON" or "Plr ESP: OFF"; b.BackgroundColor3 = espPlr and Color3.fromRGB(45,155,215) or Color3.fromRGB(52,62,75) end)
-local espStat = mk("TextLabel", pages.ESP, {Size = UDim2.fromOffset(201,42), Position = UDim2.fromOffset(8,104), BackgroundTransparency = 1, Text = "Mob HL: 900m (Siren/Long/Horse/Cartoon Dog/Cat)", TextColor3 = Color3.fromRGB(205,215,238), Font = Enum.Font.Gotham, TextSize = 10, TextWrapped = true})
+local espStat = mk("TextLabel", pages.ESP, {Size = UDim2.fromOffset(201,42), Position = UDim2.fromOffset(8,104), BackgroundTransparency = 1, Text = "Neutral: Long Horse | Safe TP: 100m", TextColor3 = Color3.fromRGB(205,215,238), Font = Enum.Font.Gotham, TextSize = 10, TextWrapped = true})
 tog(pages.ESP, "TP Escape", 70, 201, 8, Color3.fromRGB(40,145,105), function()
-	local _, msg = tpNearestEscape()
+	local _, msg = tpNearestEscapeSafe()
 	espStat.Text = msg
 end)
 
 -- Weapons
 tog(pages.Weapons, "Inf Ammo: OFF", 12, 201, 8, Color3.fromRGB(55,62,88), function(b) infAmmo = not infAmmo; b.Text = infAmmo and "Inf Ammo: ON" or "Inf Ammo: OFF"; b.BackgroundColor3 = infAmmo and Color3.fromRGB(40,145,195) or Color3.fromRGB(55,62,88) end)
-local wStat = mk("TextLabel", pages.Weapons, {Size = UDim2.fromOffset(201,64), Position = UDim2.fromOffset(8,80), BackgroundTransparency = 1, Text = "Status: Siap dicoba", TextColor3 = Color3.fromRGB(205,215,238), Font = Enum.Font.Gotham, TextSize = 10, TextWrapped = true})
-tog(pages.Weapons, "Give Minigun (Try)", 46, 201, 8, Color3.fromRGB(130,80,35), function()
-	local bp = lp:FindFirstChild("Backpack")
-	for _, src in ipairs({RS, W, SP}) do
-		for _, d in ipairs(src:GetDescendants()) do
-			if d:IsA("Tool") and d.Name:lower():find("minigun", 1, true) and bp then
-				local ok, c = pcall(function() return d:Clone() end)
-				if ok and c then c.Parent = bp; wStat.Text = "Status: Clone Minigun masuk Backpack"; wStat.TextColor3 = Color3.fromRGB(110,240,165); return end
-			end
-		end
-	end
-	wStat.Text = "Status: Minigun tidak ada di client"; wStat.TextColor3 = Color3.fromRGB(255,150,120)
-end)
-
-local mini = false
-minBtn.MouseButton1Click:Connect(function() mini = not mini; side.Visible, body.Visible = not mini, not mini; win.Size = mini and UDim2.fromOffset(315,28) or UDim2.fromOffset(315,216); minBtn.Text = mini and "+" or "-" end)
-xBtn.MouseButton1Click:Connect(function() win.Visible = false end)
-openBtn.MouseButton1Click:Connect(function() win.Visible = not win.Visible end)
-
-openTab("Main")
-applyLight()
+local wStat = mk("TextLabel", pages.Weapons, {Size = UDim2.fromOffset(201,64), Position = UDim2.fromOffset(8,80), BackgroundTransparency = 1, Text = "Status: Siap dicoba", TextColor3 = Color3.fromRGB(205,215,238), Font = Enum.Font.Got
